@@ -1,4 +1,4 @@
-import { useState, useEffect, useCallback } from 'react';
+import { useState, useEffect } from 'react';
 import { useNavigate } from 'react-router-dom';
 import { useVoice } from '@/hooks/useVoice';
 import { VoiceIndicator } from '@/components/VoiceIndicator';
@@ -87,9 +87,39 @@ export const Dashboard = () => {
   const [currentMode, setCurrentMode] = useState<DashboardMode>('home');
   const [selectedIndex, setSelectedIndex] = useState(0);
   const [isMuted, setIsMuted] = useState(false);
+  const [hasSpokenWelcome, setHasSpokenWelcome] = useState(false);
 
-  const handleVoiceResult = useCallback((transcript: string) => {
-    const command = transcript.toLowerCase().trim();
+  const { 
+    isListening, 
+    isSpeaking, 
+    transcript,
+    lastResult,
+    startListening, 
+    stopListening, 
+    speak, 
+    isSupported,
+    clearTranscript 
+  } = useVoice({ continuous: false });
+
+  const speakModeInstructions = (mode: DashboardMode) => {
+    const instructions: Record<DashboardMode, string> = {
+      home: 'You are on your dashboard. You can say: Teach me, Prepare me for an exam, Find government schemes, Find jobs, Check my level, or Continue where we stopped.',
+      teach: 'Teaching mode. Say any subject like mathematics, science, or history. I will explain it step by step.',
+      exam: 'Exam preparation mode. Tell me which exam you are preparing for. I know about UPSC, SSC, bank exams, and more.',
+      level: 'Level check mode. I will ask you questions to understand your knowledge. Say start when ready.',
+      schemes: 'Government schemes for blind people. I can help with scholarships, pensions, skill development, and assistive devices.',
+      jobs: 'Job search mode. I can find government jobs, private sector jobs, and work from home opportunities for visually impaired.',
+      history: 'Your learning history. I remember your preferences and progress. Would you like to continue your last session?',
+    };
+    speak(instructions[mode]);
+  };
+
+  // Process voice commands when we get a final result
+  useEffect(() => {
+    if (!lastResult) return;
+
+    const command = lastResult.toLowerCase().trim();
+    console.log('Dashboard command:', command);
     
     if (!isMuted) playTone('notification');
     
@@ -123,34 +153,21 @@ export const Dashboard = () => {
     } else if (command.includes('help')) {
       speak('You can say: Teach me to learn subjects, Prepare for exam, Check my level, Find government schemes, Find jobs, or Continue learning. Say Home to return to main menu.');
     }
-  }, [currentMode, isMuted, navigate]);
-
-  const { isListening, isSpeaking, startListening, stopListening, speak, isSupported } = useVoice({
-    onResult: handleVoiceResult,
-    continuous: false,
-  });
-
-  const speakModeInstructions = (mode: DashboardMode) => {
-    const instructions: Record<DashboardMode, string> = {
-      home: 'You are on your dashboard. You can say: Teach me, Prepare me for an exam, Find government schemes, Find jobs, Check my level, or Continue where we stopped.',
-      teach: 'Teaching mode. Say any subject like mathematics, science, or history. I will explain it step by step.',
-      exam: 'Exam preparation mode. Tell me which exam you are preparing for. I know about UPSC, SSC, bank exams, and more.',
-      level: 'Level check mode. I will ask you questions to understand your knowledge. Say start when ready.',
-      schemes: 'Government schemes for blind people. I can help with scholarships, pensions, skill development, and assistive devices.',
-      jobs: 'Job search mode. I can find government jobs, private sector jobs, and work from home opportunities for visually impaired.',
-      history: 'Your learning history. I remember your preferences and progress. Would you like to continue your last session?',
-    };
-    speak(instructions[mode]);
-  };
+    
+    clearTranscript();
+  }, [lastResult, currentMode, isMuted, navigate, speak, clearTranscript]);
 
   // Welcome message
   useEffect(() => {
-    const timer = setTimeout(() => {
-      speak('Welcome to your dashboard. You can say: Teach me, Prepare me for an exam, Find government schemes, Find jobs, Check my level, or Repeat options.');
-      playTone('start');
-    }, 500);
-    return () => clearTimeout(timer);
-  }, []);
+    if (!hasSpokenWelcome && isSupported) {
+      const timer = setTimeout(() => {
+        speak('Welcome to your dashboard. You can say: Teach me, Prepare me for an exam, Find government schemes, Find jobs, Check my level, or Repeat options.');
+        playTone('start');
+        setHasSpokenWelcome(true);
+      }, 500);
+      return () => clearTimeout(timer);
+    }
+  }, [hasSpokenWelcome, isSupported, speak]);
 
   // Keyboard navigation
   useEffect(() => {
@@ -250,10 +267,15 @@ export const Dashboard = () => {
               role="status"
               aria-live="polite"
             >
-              {isListening && 'I am listening...'}
+              {isListening && 'Listening... Speak now'}
               {isSpeaking && 'Speaking...'}
-              {!isListening && !isSpeaking && 'Say a command or choose an option'}
+              {!isListening && !isSpeaking && 'Tap microphone to speak'}
             </p>
+            {transcript && isListening && (
+              <p className="text-accessible-base text-accent mt-2">
+                Heard: "{transcript}"
+              </p>
+            )}
           </div>
 
           {/* Home Mode - Feature Cards */}

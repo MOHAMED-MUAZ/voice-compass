@@ -1,8 +1,6 @@
 import { useState, useCallback, useEffect, useRef } from 'react';
 
 interface UseVoiceOptions {
-  onResult?: (transcript: string) => void;
-  onEnd?: () => void;
   continuous?: boolean;
   language?: string;
 }
@@ -11,11 +9,13 @@ interface UseVoiceReturn {
   isListening: boolean;
   isSpeaking: boolean;
   transcript: string;
+  lastResult: string;
   startListening: () => void;
   stopListening: () => void;
-  speak: (text: string, options?: SpeechOptions) => Promise<void>;
+  speak: (text: string, options?: SpeechOptions) => void;
   stopSpeaking: () => void;
   isSupported: boolean;
+  clearTranscript: () => void;
 }
 
 interface SpeechOptions {
@@ -40,9 +40,11 @@ interface SpeechRecognitionInstance extends EventTarget {
   lang: string;
   start: () => void;
   stop: () => void;
+  abort: () => void;
   onresult: ((event: SpeechRecognitionEvent) => void) | null;
   onend: (() => void) | null;
   onerror: ((event: SpeechRecognitionErrorEvent) => void) | null;
+  onstart: (() => void) | null;
 }
 
 interface SpeechRecognitionConstructor {
@@ -60,6 +62,7 @@ export const useVoice = (options: UseVoiceOptions = {}): UseVoiceReturn => {
   const [isListening, setIsListening] = useState(false);
   const [isSpeaking, setIsSpeaking] = useState(false);
   const [transcript, setTranscript] = useState('');
+  const [lastResult, setLastResult] = useState('');
   const recognitionRef = useRef<SpeechRecognitionInstance | null>(null);
   const synthRef = useRef<SpeechSynthesis | null>(null);
 
@@ -67,90 +70,136 @@ export const useVoice = (options: UseVoiceOptions = {}): UseVoiceReturn => {
     ('SpeechRecognition' in window || 'webkitSpeechRecognition' in window) &&
     'speechSynthesis' in window;
 
+  // Initialize speech synthesis
+  useEffect(() => {
+    if (typeof window !== 'undefined' && 'speechSynthesis' in window) {
+      synthRef.current = window.speechSynthesis;
+    }
+  }, []);
+
+  // Initialize speech recognition
   useEffect(() => {
     if (!isSupported) return;
 
     const SpeechRecognitionClass = window.SpeechRecognition || window.webkitSpeechRecognition;
     if (!SpeechRecognitionClass) return;
     
-    recognitionRef.current = new SpeechRecognitionClass();
-    recognitionRef.current.continuous = options.continuous ?? false;
-    recognitionRef.current.interimResults = true;
-    recognitionRef.current.lang = options.language ?? 'en-US';
+    const recognition = new SpeechRecognitionClass();
+    recognition.continuous = options.continuous ?? false;
+    recognition.interimResults = true;
+    recognition.lang = options.language ?? 'en-US';
 
-    recognitionRef.current.onresult = (event: SpeechRecognitionEvent) => {
-      const current = event.resultIndex;
-      const result = event.results[current];
-      const transcriptText = result[0].transcript;
-      
-      setTranscript(transcriptText);
-      
-      if (result.isFinal && options.onResult) {
-        options.onResult(transcriptText);
+    recognition.onstart = () => {
+      console.log('Speech recognition started');
+      setIsListening(true);
+    };
+
+    recognition.onresult = (event: SpeechRecognitionEvent) => {
+      let interimTranscript = '';
+      let finalTranscript = '';
+
+      for (let i = event.resultIndex; i < event.results.length; i++) {
+        const result = event.results[i];
+        if (result.isFinal) {
+          finalTranscript += result[0].transcript;
+        } else {
+          interimTranscript += result[0].transcript;
+        }
+      }
+
+      if (finalTranscript) {
+        console.log('Final transcript:', finalTranscript);
+        setLastResult(finalTranscript.trim());
+        setTranscript(finalTranscript.trim());
+      } else if (interimTranscript) {
+        setTranscript(interimTranscript);
       }
     };
 
-    recognitionRef.current.onend = () => {
-      setIsListening(false);
-      options.onEnd?.();
-    };
-
-    recognitionRef.current.onerror = (event: SpeechRecognitionErrorEvent) => {
-      console.error('Speech recognition error:', event.error);
+    recognition.onend = () => {
+      console.log('Speech recognition ended');
       setIsListening(false);
     };
 
-    synthRef.current = window.speechSynthesis;
+    recognition.onerror = (event: SpeechRecognitionErrorEvent) => {
+      console.log('Speech recognition error:', event.error);
+      // Don't treat no-speech as a critical error
+      if (event.error !== 'no-speech' && event.error !== 'aborted') {
+        console.error('Speech recognition error:', event.error);
+      }
+      setIsListening(false);
+    };
+
+    recognitionRef.current = recognition;
 
     return () => {
-      recognitionRef.current?.stop();
-      synthRef.current?.cancel();
+      recognition.abort();
     };
   }, [isSupported, options.continuous, options.language]);
 
   const startListening = useCallback(() => {
-    if (!recognitionRef.current || isListening) return;
+    if (!recognitionRef.current) {
+      console.log('Recognition not available');
+      return;
+    }
+    
+    // Stop any ongoing speech first
+    if (synthRef.current) {
+      synthRef.current.cancel();
+      setIsSpeaking(false);
+    }
     
     setTranscript('');
-    setIsListening(true);
-    recognitionRef.current.start();
-  }, [isListening]);
+    
+    try {
+      recognitionRef.current.start();
+    } catch (error) {
+      console.log('Recognition already started or error:', error);
+    }
+  }, []);
 
   const stopListening = useCallback(() => {
     if (!recognitionRef.current) return;
     
-    recognitionRef.current.stop();
+    try {
+      recognitionRef.current.stop();
+    } catch (error) {
+      console.log('Error stopping recognition:', error);
+    }
     setIsListening(false);
   }, []);
 
-  const speak = useCallback((text: string, speechOptions: SpeechOptions = {}): Promise<void> => {
-    return new Promise((resolve, reject) => {
-      if (!synthRef.current) {
-        reject(new Error('Speech synthesis not supported'));
-        return;
-      }
+  const speak = useCallback((text: string, speechOptions: SpeechOptions = {}) => {
+    if (!synthRef.current) {
+      console.log('Speech synthesis not available');
+      return;
+    }
 
-      // Cancel any ongoing speech
-      synthRef.current.cancel();
+    // Cancel any ongoing speech
+    synthRef.current.cancel();
 
-      const utterance = new SpeechSynthesisUtterance(text);
-      utterance.rate = speechOptions.rate ?? 0.9;
-      utterance.pitch = speechOptions.pitch ?? 1;
-      utterance.volume = speechOptions.volume ?? 1;
+    const utterance = new SpeechSynthesisUtterance(text);
+    utterance.rate = speechOptions.rate ?? 0.9;
+    utterance.pitch = speechOptions.pitch ?? 1;
+    utterance.volume = speechOptions.volume ?? 1;
+    utterance.lang = options.language ?? 'en-US';
 
-      utterance.onstart = () => setIsSpeaking(true);
-      utterance.onend = () => {
-        setIsSpeaking(false);
-        resolve();
-      };
-      utterance.onerror = (event) => {
-        setIsSpeaking(false);
-        reject(event);
-      };
+    utterance.onstart = () => {
+      console.log('Speaking:', text);
+      setIsSpeaking(true);
+    };
+    
+    utterance.onend = () => {
+      setIsSpeaking(false);
+    };
+    
+    utterance.onerror = (event) => {
+      console.log('Speech error:', event);
+      setIsSpeaking(false);
+    };
 
-      synthRef.current.speak(utterance);
-    });
-  }, []);
+    synthRef.current.speak(utterance);
+  }, [options.language]);
 
   const stopSpeaking = useCallback(() => {
     if (!synthRef.current) return;
@@ -158,14 +207,21 @@ export const useVoice = (options: UseVoiceOptions = {}): UseVoiceReturn => {
     setIsSpeaking(false);
   }, []);
 
+  const clearTranscript = useCallback(() => {
+    setTranscript('');
+    setLastResult('');
+  }, []);
+
   return {
     isListening,
     isSpeaking,
     transcript,
+    lastResult,
     startListening,
     stopListening,
     speak,
     stopSpeaking,
     isSupported,
+    clearTranscript,
   };
 };
