@@ -1,4 +1,4 @@
-import { useState, useEffect, useCallback } from 'react';
+import { useState, useEffect } from 'react';
 import { useNavigate } from 'react-router-dom';
 import { useVoice } from '@/hooks/useVoice';
 import { VoiceIndicator } from '@/components/VoiceIndicator';
@@ -17,50 +17,110 @@ export const Login = () => {
   const [showPin, setShowPin] = useState(false);
   const [error, setError] = useState('');
   const [isProcessing, setIsProcessing] = useState(false);
+  const [hasSpokenWelcome, setHasSpokenWelcome] = useState(false);
 
-  const handleVoiceResult = useCallback((transcript: string) => {
-    const command = transcript.toLowerCase().trim();
-    
-    playTone('notification');
-    
-    if (command.includes('login') || command.includes('log in')) {
-      setMode('login');
-      speak('Login mode. Please say your username, or type it.');
-    } else if (command.includes('register') || command.includes('sign up')) {
-      setMode('register');
-      speak('Register mode. Please say your desired username.');
-    } else if (command.includes('help')) {
-      setMode('help');
-      speak('Help mode. You can say Login to access your account, Register to create a new account, or ask me any question.');
-    } else if (command.includes('go back') || command.includes('back')) {
-      setMode('welcome');
-      speak('Welcome screen. Say Login, Register, or Help.');
-    } else if (mode === 'login' || mode === 'register') {
-      // Handle username/pin input
-      const numbers = command.replace(/\D/g, '');
-      if (numbers.length > 0) {
-        setPin(prev => prev + numbers);
-        speak(`Added ${numbers.split('').join(' ')} to your pin.`);
-      } else if (command.length > 2) {
-        setUsername(command);
-        speak(`Username set to ${command}. Now say your pin numbers.`);
-      }
-    }
-  }, [mode]);
-
-  const { isListening, isSpeaking, startListening, stopListening, speak, isSupported } = useVoice({
-    onResult: handleVoiceResult,
-    continuous: false,
-  });
+  const { 
+    isListening, 
+    isSpeaking, 
+    transcript, 
+    lastResult,
+    startListening, 
+    stopListening, 
+    speak, 
+    isSupported,
+    clearTranscript 
+  } = useVoice({ continuous: false });
 
   // Welcome message on mount
   useEffect(() => {
-    const timer = setTimeout(() => {
-      speak('Welcome to your AI Teacher and Opportunity Guide. Say Login, Register, or Help.');
-      playTone('start');
-    }, 1000);
-    return () => clearTimeout(timer);
-  }, []);
+    if (!hasSpokenWelcome && isSupported) {
+      const timer = setTimeout(() => {
+        speak('Welcome to your AI Teacher and Opportunity Guide. Say Login, Register, or Help.');
+        playTone('start');
+        setHasSpokenWelcome(true);
+      }, 1000);
+      return () => clearTimeout(timer);
+    }
+  }, [hasSpokenWelcome, isSupported, speak]);
+
+  // Process voice commands when we get a final result
+  useEffect(() => {
+    if (!lastResult) return;
+
+    const command = lastResult.toLowerCase().trim();
+    console.log('Processing command:', command, 'Mode:', mode);
+    
+    playTone('notification');
+    
+    // Navigation commands work in any mode
+    if (command.includes('login') || command.includes('log in')) {
+      handleModeChange('login');
+      clearTranscript();
+      return;
+    }
+    
+    if (command.includes('register') || command.includes('sign up') || command.includes('signup')) {
+      handleModeChange('register');
+      clearTranscript();
+      return;
+    }
+    
+    if (command.includes('help')) {
+      handleModeChange('help');
+      clearTranscript();
+      return;
+    }
+    
+    if (command.includes('go back') || command.includes('back') || command.includes('cancel')) {
+      handleModeChange('welcome');
+      clearTranscript();
+      return;
+    }
+
+    if (command.includes('submit') || command.includes('confirm') || command.includes('done')) {
+      handleSubmit();
+      clearTranscript();
+      return;
+    }
+
+    // Handle username and pin input in login/register mode
+    if (mode === 'login' || mode === 'register') {
+      // Convert spoken numbers to digits
+      const numberWords: Record<string, string> = {
+        'zero': '0', 'one': '1', 'two': '2', 'three': '3', 'four': '4',
+        'five': '5', 'six': '6', 'seven': '7', 'eight': '8', 'nine': '9',
+        'oh': '0', 'to': '2', 'too': '2', 'for': '4', 'ate': '8'
+      };
+
+      let processedCommand = command;
+      Object.entries(numberWords).forEach(([word, digit]) => {
+        processedCommand = processedCommand.replace(new RegExp(`\\b${word}\\b`, 'gi'), digit);
+      });
+
+      // Extract only digits
+      const numbers = processedCommand.replace(/\D/g, '');
+      
+      if (numbers.length > 0) {
+        // This is PIN input
+        const newPin = pin + numbers;
+        setPin(newPin.slice(0, 6)); // Max 6 digits
+        const spokenNumbers = numbers.split('').join(' ');
+        speak(`Added ${spokenNumbers} to your pin. Your pin now has ${Math.min(newPin.length, 6)} digits.`);
+      } else if (command.length >= 2 && !username) {
+        // This is username input (only if no username set yet)
+        const cleanUsername = command.replace(/[^a-zA-Z0-9]/g, '');
+        if (cleanUsername.length >= 2) {
+          setUsername(cleanUsername);
+          speak(`Username set to ${cleanUsername}. Now say your pin numbers, like one two three four.`);
+        }
+      } else if (command.length >= 2 && username) {
+        // Already have username, might be trying to change it
+        speak(`Your username is ${username}. Say numbers for your pin, or say clear to start over.`);
+      }
+    }
+    
+    clearTranscript();
+  }, [lastResult, mode, pin, username]);
 
   const handleSubmit = async () => {
     if (!username || pin.length < 4) {
@@ -88,16 +148,27 @@ export const Login = () => {
     playTone('click');
     setMode(newMode);
     setError('');
-    setPin('');
-    setUsername('');
+    
+    if (newMode === 'welcome') {
+      setPin('');
+      setUsername('');
+    }
 
     const messages: Record<AuthMode, string> = {
       welcome: 'Welcome screen. Say Login, Register, or Help.',
-      login: 'Login mode. Please say or type your username.',
-      register: 'Register mode. Please say or type your desired username.',
-      help: 'Help mode. Available commands are: Login, Register, Go back.',
+      login: 'Login mode. Please say your username first, then say your pin numbers.',
+      register: 'Register mode. Please say your desired username, then say your pin numbers.',
+      help: 'Help mode. Available commands are: Login, Register, Go back. In the form, say your username, then say numbers for your pin.',
     };
     speak(messages[newMode]);
+  };
+
+  const handleClearForm = () => {
+    setPin('');
+    setUsername('');
+    setError('');
+    speak('Form cleared. Say your username.');
+    playTone('notification');
   };
 
   const voiceStatus = isListening ? 'listening' : isSpeaking ? 'speaking' : 'idle';
@@ -136,17 +207,22 @@ export const Login = () => {
           aria-live="polite"
         >
           <p className="text-accessible-lg text-foreground font-medium">
-            {isListening && 'Listening...'}
+            {isListening && 'Listening... Speak now'}
             {isSpeaking && 'Speaking...'}
-            {!isListening && !isSpeaking && 'Ready for your command'}
+            {!isListening && !isSpeaking && 'Tap microphone to speak'}
           </p>
+          {transcript && isListening && (
+            <p className="text-accessible-base text-accent mt-2">
+              Heard: "{transcript}"
+            </p>
+          )}
         </div>
 
         {/* Welcome Mode */}
         {mode === 'welcome' && (
           <div className="w-full max-w-md space-y-4 fade-in">
             <p className="text-accessible-base text-muted-foreground text-center mb-8">
-              Say one of the commands below, or tap a button
+              Tap the microphone, then say a command
             </p>
 
             <VoiceButton
@@ -192,7 +268,7 @@ export const Login = () => {
                 {mode === 'login' ? 'Welcome Back' : 'Create Account'}
               </h2>
               <p className="text-accessible-base text-muted-foreground mt-2">
-                Say your username and pin, or use the form below
+                Tap mic → Say username → Tap mic → Say PIN numbers
               </p>
             </div>
 
@@ -211,7 +287,7 @@ export const Login = () => {
                   htmlFor="username" 
                   className="block text-accessible-base font-semibold text-foreground mb-2"
                 >
-                  Username
+                  Username {username && <span className="text-accent">✓</span>}
                 </label>
                 <input
                   id="username"
@@ -219,11 +295,11 @@ export const Login = () => {
                   value={username}
                   onChange={(e) => setUsername(e.target.value)}
                   className="w-full px-5 py-4 bg-input border-2 border-border rounded-xl text-accessible-lg text-foreground placeholder-muted-foreground focus:border-primary focus:ring-4 focus:ring-primary/30 transition-all"
-                  placeholder="Enter or say your username"
+                  placeholder="Say your name (e.g., 'Rahul')"
                   aria-describedby="username-help"
                 />
-                <p id="username-help" className="sr-only">
-                  You can also say your username using voice commands
+                <p id="username-help" className="text-accessible-sm text-muted-foreground mt-1">
+                  Tap mic, say your name clearly
                 </p>
               </div>
 
@@ -232,7 +308,7 @@ export const Login = () => {
                   htmlFor="pin" 
                   className="block text-accessible-base font-semibold text-foreground mb-2"
                 >
-                  Voice PIN
+                  Voice PIN ({pin.length}/4 minimum)
                 </label>
                 <div className="relative">
                   <input
@@ -242,7 +318,7 @@ export const Login = () => {
                     onChange={(e) => setPin(e.target.value.replace(/\D/g, ''))}
                     maxLength={6}
                     className="w-full px-5 py-4 bg-input border-2 border-border rounded-xl text-accessible-lg text-foreground placeholder-muted-foreground focus:border-primary focus:ring-4 focus:ring-primary/30 transition-all pr-14"
-                    placeholder="Say or type your 4-6 digit PIN"
+                    placeholder="Say 'one two three four'"
                     aria-describedby="pin-help"
                   />
                   <button
@@ -254,8 +330,8 @@ export const Login = () => {
                     {showPin ? <EyeOff size={24} /> : <Eye size={24} />}
                   </button>
                 </div>
-                <p id="pin-help" className="sr-only">
-                  Say numbers like one two three four to enter your PIN
+                <p id="pin-help" className="text-accessible-sm text-muted-foreground mt-1">
+                  Tap mic, say numbers: "one two three four"
                 </p>
               </div>
             </div>
@@ -270,14 +346,21 @@ export const Login = () => {
               >
                 Back
               </VoiceButton>
+              <button
+                onClick={handleClearForm}
+                className="px-4 py-3 bg-muted text-foreground rounded-xl text-accessible-base font-semibold hover:bg-muted/80 transition-colors"
+              >
+                Clear
+              </button>
               <VoiceButton
                 variant="primary"
                 size="md"
                 className="flex-1"
+                voiceCommand="Submit"
                 onClick={handleSubmit}
                 disabled={isProcessing}
               >
-                {isProcessing ? 'Processing...' : mode === 'login' ? 'Login' : 'Register'}
+                {isProcessing ? 'Processing...' : 'Submit'}
               </VoiceButton>
             </div>
           </div>
@@ -300,8 +383,16 @@ export const Login = () => {
                 <p className="text-muted-foreground text-accessible-sm">Create a new account</p>
               </div>
               <div className="border-b border-border pb-4">
+                <p className="text-accent font-bold text-accessible-base">Say your name</p>
+                <p className="text-muted-foreground text-accessible-sm">Sets your username (e.g., "Rahul")</p>
+              </div>
+              <div className="border-b border-border pb-4">
                 <p className="text-accent font-bold text-accessible-base">Say numbers</p>
-                <p className="text-muted-foreground text-accessible-sm">Enter your PIN (e.g., "one two three four")</p>
+                <p className="text-muted-foreground text-accessible-sm">"one two three four" → PIN 1234</p>
+              </div>
+              <div className="border-b border-border pb-4">
+                <p className="text-accent font-bold text-accessible-base">Say "Submit"</p>
+                <p className="text-muted-foreground text-accessible-sm">Complete login or registration</p>
               </div>
               <div>
                 <p className="text-accent font-bold text-accessible-base">Say "Go back"</p>
@@ -326,21 +417,32 @@ export const Login = () => {
           <div className="mt-8">
             <button
               onClick={isListening ? stopListening : startListening}
+              disabled={isSpeaking}
               className={`
                 w-20 h-20 rounded-full flex items-center justify-center
                 transition-all duration-300
-                ${isListening 
-                  ? 'bg-voice-listening animate-voice-pulse shadow-glow' 
-                  : 'bg-secondary hover:bg-primary'
+                ${isSpeaking 
+                  ? 'bg-muted cursor-not-allowed opacity-50'
+                  : isListening 
+                    ? 'bg-voice-listening animate-voice-pulse shadow-glow' 
+                    : 'bg-secondary hover:bg-primary hover:scale-105'
                 }
               `}
-              aria-label={isListening ? 'Stop listening' : 'Start voice command'}
+              aria-label={isListening ? 'Stop listening' : isSpeaking ? 'Wait for speech to finish' : 'Start voice command'}
               aria-pressed={isListening}
             >
               <Mic size={32} className="text-foreground" />
             </button>
             <p className="text-accessible-sm text-muted-foreground text-center mt-3">
-              {isListening ? 'Tap to stop' : 'Tap to speak'}
+              {isSpeaking ? 'Wait...' : isListening ? 'Speak now!' : 'Tap to speak'}
+            </p>
+          </div>
+        )}
+
+        {!isSupported && (
+          <div className="mt-8 p-4 bg-destructive/20 rounded-xl">
+            <p className="text-accessible-base text-foreground text-center">
+              Voice not supported in this browser. Please use Chrome or Edge.
             </p>
           </div>
         )}
